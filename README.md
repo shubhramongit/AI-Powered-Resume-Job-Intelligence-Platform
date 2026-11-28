@@ -2,7 +2,7 @@
 
 A full-stack ATS screening and resume-to-job matching web application built with **React, Node.js, Express.js, PostgreSQL, and the Google Gemini API**.
 
-Most resume checkers rely purely on rigid keyword matching (which misses context) or purely on an LLM prompt (which can hallucinate inconsistent scores). This platform combines a deterministic skill-extraction engine with structured LLM evaluation to produce transparent match scores, concrete skill gaps, rewrite suggestions, and targeted interview questions—saved per user in PostgreSQL.
+Most resume checkers rely purely on rigid keyword matching (which misses context) or purely on an LLM prompt (which produces inconsistent scores). This platform combines a deterministic skill-extraction engine with structured LLM evaluation to generate transparent match scores, concrete skill gaps, rewrite suggestions, and targeted interview questions—persisted per user in PostgreSQL across sessions.
 
 ---
 
@@ -10,16 +10,18 @@ Most resume checkers rely purely on rigid keyword matching (which misses context
 
 - **Hybrid ATS Scoring Engine:** Calculates a weighted overall match score using `40%` deterministic keyword coverage and `60%` LLM semantic role fit.
 - **PDF & Raw Text Ingestion:** Accepts uploaded PDF resumes (up to 5 MB, parsed in-memory via `multer` and `pdf-parse`) or directly pasted resume text.
-- **Actionable Feedback & Interview Prep:** Returns matched vs. missing skills, role-specific resume rewrite tips, and 5 targeted technical interview questions per job description.
-- **Graceful LLM Fallback:** Automatically falls back to deterministic scoring and structured feedback if the external Gemini API key is missing, rate-limited, or unavailable.
-- **Authenticated Dashboard & History:** Supports user registration and login using salted `bcryptjs` hashes and 7-day JWT Bearer tokens, with full history viewing and deletion backed by PostgreSQL.
+- **Actionable Feedback & Interview Prep:** Returns matched vs. missing skills, role-specific resume rewrite suggestions, and 5 targeted technical interview questions per job description.
+- **Dedicated History & Resume Reuse:** Persists all uploaded resumes and evaluations in PostgreSQL across logins. Users can search past analyses by role or filename, preview extracted resume text, reopen full reports, delete records, or reuse a saved resume against a new job description without re-uploading.
+- **Account Authentication & Duplicate-Email Protection:** Implements registration and login with salted `bcryptjs` hashing, normalized email uniqueness validation (application-level check + PostgreSQL `UNIQUE` constraint), and 7-day JWT Bearer tokens.
+- **Dark & Light Mode:** Persistent theme switcher powered by CSS custom properties (`data-theme`) and `localStorage`, available on both the authentication screen and dashboard.
+- **Graceful LLM Fallback:** Automatically falls back to deterministic scoring and structured feedback if the Gemini API key is missing, rate-limited, or unreachable.
 
 ---
 
 ## How the Analysis Pipeline Works
 
 ```text
-Resume (PDF / Text) + Job Description
+Resume (PDF / Text / Reused History) + Job Description
         │
         ▼
 [1. Text Extraction] ──► pdf-parse extracts raw text from uploaded PDF buffer
@@ -31,7 +33,7 @@ Resume (PDF / Text) + Job Description
 [3. Gemini LLM Service] ──► Evaluates context, generates summary, rewrites & 5 Qs in strict JSON (60% weight)
         │
         ▼
-[4. PostgreSQL Persistence] ──► Stores scores + JSONB insights linked to authenticated user
+[4. PostgreSQL Persistence] ──► Stores scores, raw text & JSONB insights linked to authenticated user
 ```
 
 **Scoring Formula:**
@@ -43,7 +45,7 @@ Resume (PDF / Text) + Job Description
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 18, Vite, CSS3 |
+| **Frontend** | React 18, Vite, CSS3 (CSS Variables for Dark/Light theming) |
 | **Backend** | Node.js, Express.js (ES Modules), Multer, `pdf-parse` |
 | **Database** | PostgreSQL (`pg` connection pool, `JSONB`, composite indexing) |
 | **Authentication** | JSON Web Tokens (`jsonwebtoken`), `bcryptjs` |
@@ -64,8 +66,8 @@ AI-Powered-Resume-Job-Intelligence-Platform/
 │       ├── middleware/
 │       │   └── auth.js             # JWT verification middleware
 │       ├── routes/
-│       │   ├── auth.js             # Register & login endpoints
-│       │   └── analysis.js         # PDF parsing, hybrid pipeline & CRUD history
+│       │   ├── auth.js             # Register (with duplicate-email check) & login endpoints
+│       │   └── analysis.js         # PDF parsing, hybrid pipeline, resume reuse & CRUD history
 │       └── services/
 │           ├── ruleEngine.js       # Deterministic skill catalog & keyword scorer
 │           └── llmService.js       # Gemini structured JSON client + fallback logic
@@ -74,8 +76,8 @@ AI-Powered-Resume-Job-Intelligence-Platform/
     ├── vite.config.js
     └── src/
         ├── main.jsx
-        ├── App.jsx                 # Auth UI, upload form, dashboard & history sidebar
-        └── styles.css
+        ├── App.jsx                 # Auth UI, Analyzer, History tab, Reuse flow & theme toggle
+        └── styles.css              # Dark/Light CSS tokens & responsive layout
 ```
 
 ---
@@ -85,7 +87,7 @@ AI-Powered-Resume-Job-Intelligence-Platform/
 The PostgreSQL schema (`server/schema.sql`) uses two normalized tables with a one-to-many relationship:
 
 - **`users`**: Stores `id`, `name`, unique `email`, `password_hash`, and `created_at`.
-- **`analyses`**: References `users(id)` with `ON DELETE CASCADE`, storing numeric scores (`keyword_score`, `semantic_score`, `overall_score`), raw inputs, and `JSONB` columns (`matched_skills`, `missing_skills`, `suggestions`, `interview_questions`).
+- **`analyses`**: References `users(id)` with `ON DELETE CASCADE`, storing `job_title`, `resume_filename`, `resume_text`, `job_description`, numeric scores (`keyword_score`, `semantic_score`, `overall_score`), and `JSONB` columns (`matched_skills`, `missing_skills`, `suggestions`, `interview_questions`).
 - **Indexing**: Composite index `idx_analyses_user_created ON analyses (user_id, created_at DESC)` optimizes per-user history queries sorted by most recent analysis.
 
 ---
@@ -95,10 +97,10 @@ The PostgreSQL schema (`server/schema.sql`) uses two normalized tables with a on
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | Public | Health check for the API server |
-| `POST` | `/api/auth/register` | Public | Create a new user account and return JWT |
+| `POST` | `/api/auth/register` | Public | Create a new user account (returns `409` if email already exists) and issue JWT |
 | `POST` | `/api/auth/login` | Public | Authenticate user credentials and return JWT |
-| `POST` | `/api/analyses` | Bearer JWT | Upload PDF (`multipart/form-data`) or text + JD and run hybrid analysis |
-| `GET` | `/api/analyses` | Bearer JWT | Fetch all past analyses for the logged-in user |
+| `POST` | `/api/analyses` | Bearer JWT | Upload PDF (`multipart/form-data`), paste text, or reuse saved resume + JD and run hybrid analysis |
+| `GET` | `/api/analyses` | Bearer JWT | Fetch all past analyses and saved resume text for the logged-in user |
 | `DELETE` | `/api/analyses/:id` | Bearer JWT | Delete a specific analysis belonging to the logged-in user |
 
 ---
@@ -135,7 +137,7 @@ Copy `server/.env.example` to `server/.env` and fill in your credentials:
 ```bash
 cd server
 npm install
-npm run dev
+npm start
 ```
 The API will start at `http://localhost:5000`.
 
@@ -154,4 +156,4 @@ Open `http://localhost:5173` in your browser.
 
 - Containerize frontend and backend with Docker Compose for one-command local startup.
 - Add PDF/CSV export for analysis reports and side-by-side comparison across multiple resume versions.
-- Implement rate limiting and request validation middleware (`express-rate-limit` / `zod`) for production hardening.
+- Implement rate limiting and schema validation middleware (`express-rate-limit` / `zod`) for production hardening.
