@@ -19,13 +19,13 @@ const upload = multer({
 
 router.post('/', requireAuth, upload.single('resume'), async (req, res) => {
   try {
-    const { jobTitle, jobDescription, resumeText: pastedText } = req.body;
+    const { jobTitle, jobDescription, resumeText: pastedText, resumeFilename } = req.body;
     if (!jobTitle || !jobDescription) {
       return res.status(400).json({ error: 'Job title and job description are required.' });
     }
 
     let extractedResumeText = (pastedText || '').trim();
-    let filename = 'pasted-resume.txt';
+    let filename = (resumeFilename || '').trim() || 'pasted-resume.txt';
 
     if (req.file) {
       filename = req.file.originalname;
@@ -44,7 +44,6 @@ router.post('/', requireAuth, upload.single('resume'), async (req, res) => {
       });
     }
 
-    // Hybrid pipeline: 40% deterministic keyword match + 60% LLM semantic analysis
     const ruleResult = runRuleBasedAnalysis(extractedResumeText, jobDescription);
     const llmResult = await runLlmAnalysis({
       resumeText: extractedResumeText,
@@ -89,8 +88,10 @@ router.post('/', requireAuth, upload.single('resume'), async (req, res) => {
 router.get('/', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, job_title, resume_filename, keyword_score, semantic_score, overall_score,
-              matched_skills, missing_skills, summary, suggestions, interview_questions, created_at
+      `SELECT id, job_title, resume_filename, resume_text, job_description,
+              keyword_score, semantic_score, overall_score,
+              matched_skills, missing_skills, summary, suggestions,
+              interview_questions, created_at
        FROM analyses
        WHERE user_id = $1
        ORDER BY created_at DESC`,
